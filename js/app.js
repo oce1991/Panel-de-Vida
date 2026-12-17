@@ -396,7 +396,17 @@
   // Solo cuentan los gastos del mes en curso; los de otros meses siguen guardados
   const gastosGuardados = () => [...P.dinero.gastos, ...estado.gastos].filter((g) => !estado.borrados[g.id]);
   const presupuesto = () => almacen.leer('presupuesto', P.dinero.presupuesto);
-  const todosGastos = () => gastosGuardados().filter((g) => g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  // Cobros de tus suscripciones en un mes (se calculan solos, no se guardan como gastos).
+  // Cuenta también el cobro anterior al «próximo cobro» que pusiste, pero no más atrás.
+  const cobrosSubs = (mes) => lista('suscripciones').flatMap((x) => {
+    const o = desdeIso(x.cobro), paso = x.cada === 'año' ? 12 : 1;
+    const k = (mes.getFullYear() - o.getFullYear()) * 12 + mes.getMonth() - o.getMonth();
+    if (k % paso !== 0 || k < -paso) return [];
+    const dia = Math.min(o.getDate(), new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate());
+    return [{ id: `${x.id}-${iso(mes).slice(0, 7)}`, fecha: iso(new Date(mes.getFullYear(), mes.getMonth(), dia)), concepto: x.nombre, importe: x.precio, categoria: 'suscripciones', auto: true }];
+  });
+  const subsPendientes = () => cobrosSubs(HOY).filter((g) => g.fecha > iso(HOY)).reduce((s, g) => s + g.importe, 0);
+  const todosGastos = () => [...gastosGuardados(), ...cobrosSubs(HOY).filter((g) => g.fecha <= iso(HOY))].filter((g) => g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
   function pintarDinero() {
     const el = $('#dinero');
     const D = { ...P.dinero, presupuesto: presupuesto() };
@@ -406,9 +416,9 @@
     const d = HOY.getDate();
     const quedan = D.presupuesto - total;
     const diasQuedan = diasMes - d + 1;
-    const prevision = total + (total - gastos.filter((g) => g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / d * (diasMes - d);
+    const prevision = total + (total - gastos.filter((g) => g.auto || g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / d * (diasMes - d) + subsPendientes();
     const antes = new Date(HOY.getFullYear(), HOY.getMonth() - 1, 1);
-    const pasado = gastosGuardados().filter((g) => g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
+    const pasado = [...gastosGuardados(), ...cobrosSubs(antes)].filter((g) => g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
     const dif = total - pasado;
 
     // Gasto acumulado por día
@@ -443,7 +453,7 @@
           return `<li style="--i:${i}"><div><span><i style="background:${colorVar(c.color)}"></i>${esc(c.nombre)}</span><b class="${p > 1 ? 'mal' : ''}">${eur(c.gastado)} <small>${c.presupuesto ? '/ ' + eur(c.presupuesto) : ''}</small></b></div>
             <div class="barra fina"><span style="--p:${Math.min(1, p)};background:${p > 1 ? 'var(--rojo)' : colorVar(c.color)}"></span></div></li>`;
         }).join('')}</ul>
-        <div class="movimientos"><h3>Últimos movimientos</h3><ul>${ultimos.map((g) => `<li><span><i style="background:${colorVar((D.categorias.find((c) => c.id === g.categoria) || {}).color)}"></i>${esc(g.concepto)}<small>${cuando(diasEntre(HOY, desdeIso(g.fecha)))}</small></span><b>−${eur(g.importe, true)} ${botonBorrar(g.id, g.concepto)}</b></li>`).join('')}</ul>${ultimos.length ? '' : vacio('Aún no hay gastos este mes.')}</div>
+        <div class="movimientos"><h3>Últimos movimientos</h3><ul>${ultimos.map((g) => `<li><span><i style="background:${colorVar((D.categorias.find((c) => c.id === g.categoria) || {}).color)}"></i>${esc(g.concepto)}<small>${cuando(diasEntre(HOY, desdeIso(g.fecha)))}</small></span><b>−${eur(g.importe, true)} ${g.auto ? '' : botonBorrar(g.id, g.concepto)}</b></li>`).join('')}</ul>${ultimos.length ? '' : vacio('Aún no hay gastos este mes.')}</div>
       </div>`;
     $('#boton-gasto').addEventListener('click', abrirGasto);
     prepararBorrar(el, () => { pintarDinero(); pintarDatos(); });
@@ -496,7 +506,7 @@
           <strong>${eur(x.precio, true)}<small>/${x.cada}</small></strong>${botonBorrar(x.id, x.nombre)}</li>`;
       }).join('')}</ul>
       ${mayor ? `<p class="nota-pie">Lo que más pesa: <b>${esc(mayor.nombre)}</b>, el ${Math.round(((mayor.cada === 'año' ? mayor.precio / 12 : mayor.precio) / alMes) * 100)} % del total.</p>` : vacio('Aún no hay ninguna. Pulsa «Añadir».')}`;
-    const repintar = () => { pintarSuscripciones(); pintarDatos(); };
+    const repintar = () => { pintarSuscripciones(); pintarDinero(); pintarDatos(); };
     prepararBorrar(el, repintar);
     $('#add-sus').addEventListener('click', () => formulario('Nueva suscripción', [
       { n: 'nombre', l: 'Nombre', req: true, ej: 'Netflix' },
@@ -732,7 +742,7 @@
     const total = gastos.reduce((s, g) => s + g.importe, 0);
     const pres = presupuesto();
     const diasMes = new Date(HOY.getFullYear(), HOY.getMonth() + 1, 0).getDate();
-    const prev = total + (total - gastos.filter((g) => g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / HOY.getDate() * (diasMes - HOY.getDate());
+    const prev = total + (total - gastos.filter((g) => g.auto || g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / HOY.getDate() * (diasMes - HOY.getDate()) + subsPendientes();
     if (total && pres) { const dif = pres - prev; frases.push(['dinero', `A este ritmo cierras ${MESES[HOY.getMonth()]} en <b>${eur(prev)}</b>: ${dif >= 0 ? `${eur(dif)} por debajo` : `${eur(-dif)} por encima`} del presupuesto.`, dif >= 0 ? 'verde' : 'rojo']); }
     const mejor = lista('habitos').map((h) => ({ h, r: rachaHabito({ dias: {}, ...h }) })).sort((a, b) => b.r - a.r)[0];
     if (mejor && mejor.r > 1) frases.push(['llama', `Llevas <b>${mejor.r} días seguidos</b> con «${esc(mejor.h.nombre)}».`, 'cian']);
