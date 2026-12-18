@@ -544,7 +544,7 @@
   }
   function abrirGasto() {
     const m = $('#modal-gasto');
-    $('#gasto-categoria').innerHTML = P.dinero.categorias.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('');
+    $('#gasto-categoria').innerHTML = P.dinero.categorias.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('') + '<option value="__ahorro">→ Meter en la cuenta de ahorro</option>';
     $('#form-gasto').reset();
     $('#gasto-cuenta').value = cuentaPorDefecto();
     m.showModal();
@@ -558,6 +558,12 @@
       const f = new FormData(ev.target);
       const importe = aNumero(f.get('importe'));
       if (!(importe > 0)) { avisar('Pon un importe, por ejemplo 24,90'); return; }
+      if (f.get('categoria') === '__ahorro') {
+        anadir('movsAhorro', { fecha: iso(HOY), importe, nota: String(f.get('concepto')).trim() });
+        m.close(); pintarDinero(); pintarAhorro(); pintarDatos();
+        avisar(`Metidos ${eur(importe, true)} en la cuenta de ahorro`);
+        return;
+      }
       estado.gastos.push({ id: 'n' + Date.now(), fecha: iso(HOY), concepto: String(f.get('concepto')).trim() || 'Gasto', importe, categoria: f.get('categoria'), cuenta: f.get('cuenta') });
       almacen.guardar('ultimaCuenta', f.get('cuenta'));
       almacen.guardar('gastos', estado.gastos);
