@@ -551,3 +551,13 @@ button.hero-foco { border: 0; color: inherit; text-align: left; }
 .cuenta-ahorro small { font-size: 11.5px; color: var(--texto-3); font-weight: 600; }
 .cuenta-ahorro strong { font-family: var(--f-serif); font-weight: 400; font-size: 38px; line-height: 1; }
 .ahorro-movs li { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--texto-2); padding: 4px 0; }
+
+/* ── Saldos de las cuentas ───────────────────────────────── */
+.saldos { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 18px; }
+.saldo-caja { background: var(--tarjeta-2); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.saldo-caja small { font-size: 11.5px; color: var(--texto-3); font-weight: 600; }
+.saldo-caja strong { font-family: var(--f-serif); font-weight: 400; font-size: 26px; line-height: 1.1; white-space: nowrap; }
+.saldo-caja strong.mal { color: var(--rojo); }
+.saldo-caja .enlace { align-self: flex-start; }
+.saldo-caja em { font-style: normal; font-size: 11px; color: var(--texto-3); }
+.saldo-caja.suma { background: transparent; border: 1px dashed var(--borde-2); }

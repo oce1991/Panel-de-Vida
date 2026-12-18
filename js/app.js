@@ -425,7 +425,47 @@
   }).filter((g) => c === 'todo' || g.cuenta === c);
   // Cuenta de ahorro: meter = sale de la personal; sacar = entra en la personal
   const movsAhorro = () => lista('movsAhorro');
-  const saldoAhorro = () => (almacen.leer('saldoAhorro', null) || { inicial: 0 }).inicial + movsAhorro().filter((m) => m.fecha <= iso(HOY)).reduce((s2, m) => s2 + m.importe, 0);
+  // ── Saldo de cada cuenta: parte del saldo que pones y va sumando y restando movimientos posteriores ──
+  const NOMBRE_CUENTA = { comun: 'Común', personal: 'Personal', ahorro: 'Ahorro' };
+  const saldos = () => almacen.leer('saldos', {});
+  const tsDe = (id) => { const m = String(id).match(/(\d{13})$/); return m ? Number(m[1]) : 0; };
+  const aportDia = (mes) => { const a = aport(); return new Date(mes.getFullYear(), mes.getMonth(), Math.min(a.dia || 1, new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate())); };
+  function flujoCuenta(c, S) {
+    // Cuenta un movimiento si es posterior al saldo (o del mismo día pero apuntado después de ponerlo)
+    const cuenta = (g) => g.fecha <= iso(HOY) && (g.fecha > S.fecha || (g.fecha === S.fecha && tsDe(g.id) > S.ts));
+    let t = 0;
+    const suma = (lista2, signo) => lista2.filter(cuenta).forEach((g) => { t += signo * g.importe; });
+    const ini = desdeIso(S.fecha);
+    for (let m = new Date(ini.getFullYear(), ini.getMonth(), 1); m <= HOY; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
+      if (c === 'ahorro') continue;
+      suma(cobrosSubs(m).filter((g) => cuentaDe(g) === c), -1);
+      suma(ingresosMes(m, c), 1);
+      const a = aport(), f = iso(aportDia(m));
+      if (c === 'personal') suma(aportacionesMes(m), -1);
+      if (c === 'comun' && (a.mio > 0 || a.pareja > 0)) suma([{ id: 'aportc-' + iso(m).slice(0, 7), fecha: f, importe: (a.mio || 0) + (a.pareja || 0) }], 1);
+    }
+    if (c !== 'ahorro') suma(gastosGuardados().filter((g) => cuentaDe(g) === c), -1);
+    suma(movsAhorro(), c === 'ahorro' ? 1 : c === 'personal' ? -1 : 0);
+    return t;
+  }
+  const saldoCuenta = (c) => { const S = saldos()[c]; return S ? S.saldo + flujoCuenta(c, S) : null; };
+  const saldoAhorro = () => { const v = saldoCuenta('ahorro'); return v !== null ? v : (almacen.leer('saldoAhorro', null) || { inicial: 0 }).inicial + movsAhorro().filter((m) => m.fecha <= iso(HOY)).reduce((s2, m) => s2 + m.importe, 0); };
+  const ultimoCuadre = (c) => almacen.leer('cuadres', []).filter((x) => x.cuenta === c).slice(-1)[0];
+  function cuadrar(c) {
+    const actual = c === 'ahorro' ? saldoAhorro() : saldoCuenta(c);
+    const ya = saldos()[c] || (c === 'ahorro' && almacen.leer('saldoAhorro', null));
+    formulario(ya ? `Cuadrar la cuenta ${NOMBRE_CUENTA[c].toLowerCase()}` : `Saldo de la cuenta ${NOMBRE_CUENTA[c].toLowerCase()}`, [
+      { n: 'saldo', l: 'Lo que dice tu banco hoy (€)', req: true, decimal: true, valor: actual === null ? '' : String(Math.round(actual * 100) / 100).replace('.', ',') },
+    ], (v) => {
+      const nuevo = aNumero(v.saldo);
+      if (!Number.isFinite(nuevo)) return 'Pon un importe, por ejemplo 1.234,56';
+      const dif = actual === null ? 0 : Math.round((nuevo - actual) * 100) / 100;
+      almacen.guardar('saldos', { ...saldos(), [c]: { saldo: nuevo, fecha: iso(HOY), ts: Date.now() } });
+      if (ya) almacen.guardar('cuadres', [...almacen.leer('cuadres', []), { cuenta: c, fecha: iso(HOY), dif }].slice(-30));
+      pintarDinero(); pintarAhorro(); pintarDatos();
+      avisar(!ya ? 'Saldo apuntado' : dif === 0 ? 'Cuadra perfectamente' : dif < 0 ? `El banco tiene ${eur(-dif, true)} menos que el panel` : `El banco tiene ${eur(dif, true)} más que el panel`);
+    });
+  }
   const ahorroGastos = (mes) => movsAhorro().filter((m) => m.fecha.startsWith(iso(mes).slice(0, 7)) && m.fecha <= iso(HOY)).map((m) => ({ id: m.id, fecha: m.fecha, concepto: (m.importe > 0 ? 'Meter en ahorro' : 'Sacar de ahorro') + (m.nota ? ' · ' + m.nota : ''), importe: m.importe, categoria: 'ahorro', cuenta: 'personal', auto: true, borrable: true }));
   const presupuesto = (c = 'todo') => {
     const p = presupuestos(), a = aport();
@@ -476,7 +516,7 @@
     const entro = ingresos.reduce((s2, g) => s2 + g.importe, 0) + entroAporte - gastos.filter((g) => g.importe < 0).reduce((s2, g) => s2 + g.importe, 0);
     const ultimos = [...gastos, ...ingresos].sort((a, b) => a.fecha.localeCompare(b.fecha)).slice(-5).reverse();
 
-    el.innerHTML = cabecera('dinero', `Dinero · ${MESES[HOY.getMonth()]}`, `<div class="t-acciones"><div class="segmento" role="tablist">${[['todo', 'Todo'], ['comun', 'Común'], ['personal', 'Personal']].map(([v, t]) => `<button role="tab" data-cuenta-vista="${v}" aria-selected="${vista === v}">${t}</button>`).join('')}</div><button class="boton boton-suave" id="boton-presupuesto">Presupuesto</button><button class="boton boton-fuerte" id="boton-gasto">${ico('mas')}Gasto</button><button class="boton boton-suave" id="boton-ingreso">${ico('mas')}Ingreso</button></div>`) + `
+    el.innerHTML = cabecera('dinero', `Dinero · ${MESES[HOY.getMonth()]}`, `<div class="t-acciones"><div class="segmento" role="tablist">${[['todo', 'Todo'], ['comun', 'Común'], ['personal', 'Personal']].map(([v, t]) => `<button role="tab" data-cuenta-vista="${v}" aria-selected="${vista === v}">${t}</button>`).join('')}</div><button class="boton boton-suave" id="boton-presupuesto">Presupuesto</button><button class="boton boton-fuerte" id="boton-gasto">${ico('mas')}Gasto</button><button class="boton boton-suave" id="boton-ingreso">${ico('mas')}Ingreso</button></div>`) + saldosHtml(vista) + `
       <div class="dinero-cima">
         <div class="dinero-grande">
           <p><strong data-contar="${total}" data-formato="eur">${eur(total)}</strong><span>${D.presupuesto ? 'de ' + eur(D.presupuesto) : 'gastados'}</span></p>
@@ -498,6 +538,7 @@
         <div class="movimientos"><h3>Últimos movimientos</h3><ul>${ultimos.map((g) => `<li><span><i style="background:${colorVar((D.categorias.find((c) => c.id === g.categoria) || {}).color)}"></i>${esc(g.concepto)}<small>${cuando(diasEntre(HOY, desdeIso(g.fecha)))}</small>${vista === 'todo' ? etiqueta(g.auto || g.ingreso ? g.subId : g.id, g.cuenta, g.auto || g.ingreso ? 'lista' : 'gasto') : ''}</span><b class="${g.ingreso ? 'bien' : ''}">${g.ingreso || g.importe < 0 ? '+' : '−'}${eur(Math.abs(g.importe), true)} ${g.auto && !g.borrable && !g.ingreso ? '' : botonBorrar(g.subId || g.id, g.concepto)}</b></li>`).join('')}</ul>${ultimos.length ? '' : vacio('Aún no hay movimientos este mes.')}</div>
       </div>`;
     $('#boton-gasto').addEventListener('click', abrirGasto);
+    $$('[data-cuadrar]', el).forEach((b) => b.addEventListener('click', () => cuadrar(b.dataset.cuadrar)));
     $('#boton-ingreso').addEventListener('click', () => formulario('Nuevo ingreso', [
       { n: 'concepto', l: 'Concepto', req: true, ej: 'Nómina' },
       { n: 'importe', l: 'Importe (€)', req: true, decimal: true, ej: '1.800,00' },
@@ -542,10 +583,21 @@
       avisar('Cambiado a cuenta ' + CUENTAS[nueva].toLowerCase());
     });
   }
+  function saldosHtml(vista) {
+    const caja = (c) => {
+      const v = c === 'ahorro' ? saldoAhorro() : saldoCuenta(c), u = ultimoCuadre(c);
+      const ya = v !== null && (saldos()[c] || c === 'ahorro');
+      return `<div class="saldo-caja"><small>${NOMBRE_CUENTA[c]}</small><strong class="${v !== null && v < 0 ? 'mal' : ''}">${v === null ? '—' : eur(v, true)}</strong><button class="enlace" data-cuadrar="${c}">${ya ? 'Cuadrar' : 'Poner saldo'}</button>${u && u.dif ? `<em title="Último cuadre">${u.dif > 0 ? '+' : '−'}${eur(Math.abs(u.dif), true)} el ${fechaCorta(desdeIso(u.fecha))}</em>` : ''}</div>`;
+    };
+    const co = saldoCuenta('comun'), pe = saldoCuenta('personal');
+    const suma = vista === 'todo' && co !== null && pe !== null ? `<div class="saldo-caja suma"><small>Común + personal</small><strong>${eur(co + pe, true)}</strong></div>` : '';
+    return `<div class="saldos">${caja('comun')}${caja('personal')}${caja('ahorro')}${suma}</div>`;
+  }
   function abrirGasto() {
     const m = $('#modal-gasto');
     $('#gasto-categoria').innerHTML = P.dinero.categorias.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('') + '<option value="__ahorro">→ Meter en la cuenta de ahorro</option>';
     $('#form-gasto').reset();
+    $('#gasto-fecha').value = iso(HOY);
     $('#gasto-cuenta').value = cuentaPorDefecto();
     m.showModal();
     setTimeout(() => m.querySelector('input').focus(), 30);
@@ -559,12 +611,12 @@
       const importe = aNumero(f.get('importe'));
       if (!(importe > 0)) { avisar('Pon un importe, por ejemplo 24,90'); return; }
       if (f.get('categoria') === '__ahorro') {
-        anadir('movsAhorro', { fecha: iso(HOY), importe, nota: String(f.get('concepto')).trim() });
+        anadir('movsAhorro', { fecha: f.get('fecha') || iso(HOY), importe, nota: String(f.get('concepto')).trim() });
         m.close(); pintarDinero(); pintarAhorro(); pintarDatos();
         avisar(`Metidos ${eur(importe, true)} en la cuenta de ahorro`);
         return;
       }
-      estado.gastos.push({ id: 'n' + Date.now(), fecha: iso(HOY), concepto: String(f.get('concepto')).trim() || 'Gasto', importe, categoria: f.get('categoria'), cuenta: f.get('cuenta') });
+      estado.gastos.push({ id: 'n' + Date.now(), fecha: f.get('fecha') || iso(HOY), concepto: String(f.get('concepto')).trim() || 'Gasto', importe, categoria: f.get('categoria'), cuenta: f.get('cuenta') });
       almacen.guardar('ultimaCuenta', f.get('cuenta'));
       almacen.guardar('gastos', estado.gastos);
       m.close();
@@ -796,7 +848,7 @@
     el.innerHTML = cabecera('ahorro', 'Ahorro y huchas', `<div class="t-acciones">${botonAnadir('add-hucha', 'Hucha')}</div>`) +
       `<div class="cuenta-ahorro">
         <small>Cuenta de ahorro</small><strong>${eur(saldo, true)}</strong>
-        <div class="t-acciones"><button class="boton boton-suave" id="ahorro-meter">Meter</button><button class="boton boton-suave" id="ahorro-sacar">Sacar</button><button class="enlace" id="ahorro-saldo">Ajustar saldo</button></div>
+        <div class="t-acciones"><button class="boton boton-suave" id="ahorro-meter">Meter</button><button class="boton boton-suave" id="ahorro-sacar">Sacar</button><button class="enlace" id="ahorro-saldo">Cuadrar</button></div>
         ${ult.length ? `<ul class="ahorro-movs">${ult.map((m) => `<li><span>${m.importe > 0 ? 'Metido' : 'Sacado'} ${fechaCorta(desdeIso(m.fecha))}${m.nota ? ' · ' + esc(m.nota) : ''}</span><b>${eur(Math.abs(m.importe), true)}${botonBorrar(m.id, m.importe > 0 ? 'Metido en ahorro' : 'Sacado de ahorro')}</b></li>`).join('')}</ul>` : ''}
       </div>` +
       (A.length ? '' : vacio('Aún no hay huchas con meta. Pulsa «Hucha».')) +
@@ -819,15 +871,7 @@
     });
     $('#ahorro-meter').addEventListener('click', () => mover(1));
     $('#ahorro-sacar').addEventListener('click', () => mover(-1));
-    $('#ahorro-saldo').addEventListener('click', () => formulario('Saldo de la cuenta de ahorro', [
-      { n: 'saldo', l: 'Cuánto hay hoy (€)', req: true, decimal: true, valor: String(Math.round(saldo * 100) / 100).replace('.', ',') },
-    ], (v) => {
-      const nuevo = aNumero(v.saldo);
-      if (!(nuevo >= 0)) return 'Pon un importe';
-      const base = (almacen.leer('saldoAhorro', null) || { inicial: 0 }).inicial;
-      almacen.guardar('saldoAhorro', { inicial: Math.round((base + nuevo - saldo) * 100) / 100 });
-      repintarAhorro();
-    }));
+    $('#ahorro-saldo').addEventListener('click', () => cuadrar('ahorro'));
     $$('[data-cambiar]', el).forEach((b) => b.addEventListener('click', () => {
       const a = A.find((x) => x.id === b.dataset.cambiar);
       formulario(esc(a.nombre), [{ n: 'tengo', l: 'Cuánto tienes (€)', req: true, decimal: true, valor: String(a.tengo).replace('.', ',') }], (v) => {
