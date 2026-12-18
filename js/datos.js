@@ -23,3 +23,5 @@ PANEL.habitos = [];
 PANEL.salud = { suenoMeta: 7.5, pasosMeta: 8000 };
 PANEL.objetivos = [];
 PANEL.gente = [];
+PANEL.ingresos = [];
+PANEL.movsAhorro = [];
