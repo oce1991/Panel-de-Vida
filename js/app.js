@@ -404,7 +404,18 @@
   const etiqueta = (id, cuenta, tipo) => `<button class="etq ${cuentaDe({ cuenta })}" data-cuenta="${esc(id)}" data-tipo="${tipo}" title="Cambiar de cuenta">${CUENTAS[cuentaDe({ cuenta })]}</button>`;
   const gastosGuardados = () => [...P.dinero.gastos, ...estado.gastos].filter((g) => !estado.borrados[g.id]);
   const presupuestos = () => almacen.leer('presupuestos', null) || { personal: almacen.leer('presupuesto', P.dinero.presupuesto) || 0, comun: 0 };
-  const presupuesto = (c = 'todo') => { const p = presupuestos(); return c === 'todo' ? (p.personal || 0) + (p.comun || 0) : p[c] || 0; };
+  // Aportación mensual a la cuenta común: sale de la personal y, con la de tu pareja, es el dinero de la común
+  const aport = () => ({ mio: 0, pareja: 0, dia: 1, ...almacen.leer('aportacion', {}) });
+  const aportacionesMes = (mes) => {
+    const a = aport(); if (!(a.mio > 0)) return [];
+    const dia = Math.min(a.dia || 1, new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate());
+    return [{ id: 'aport-' + iso(mes).slice(0, 7), fecha: iso(new Date(mes.getFullYear(), mes.getMonth(), dia)), concepto: 'Aportación a la común', importe: a.mio, categoria: 'aportacion', cuenta: 'personal', auto: true }];
+  };
+  const presupuesto = (c = 'todo') => {
+    const p = presupuestos(), a = aport();
+    const comun = a.mio > 0 || a.pareja > 0 ? (a.mio || 0) + (a.pareja || 0) : p.comun || 0;
+    return c === 'comun' ? comun : c === 'personal' ? p.personal || 0 : Math.max(0, (p.personal || 0) - (a.mio || 0)) + comun;
+  };
   // Cobros de tus suscripciones en un mes (se calculan solos, no se guardan como gastos).
   // Cuenta también el cobro anterior al «próximo cobro» que pusiste, pero no más atrás.
   const cobrosSubs = (mes) => lista('suscripciones').flatMap((x) => {
@@ -414,8 +425,8 @@
     const dia = Math.min(o.getDate(), new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate());
     return [{ id: `${x.id}-${iso(mes).slice(0, 7)}`, fecha: iso(new Date(mes.getFullYear(), mes.getMonth(), dia)), concepto: x.nombre, importe: x.precio, categoria: 'suscripciones', auto: true, subId: x.id, cuenta: cuentaDe(x) }];
   });
-  const subsPendientes = (c = 'todo') => cobrosSubs(HOY).filter((g) => (c === 'todo' || g.cuenta === c) && g.fecha > iso(HOY)).reduce((s, g) => s + g.importe, 0);
-  const todosGastos = (c = 'todo') => [...gastosGuardados(), ...cobrosSubs(HOY).filter((g) => g.fecha <= iso(HOY))].filter((g) => (c === 'todo' || cuentaDe(g) === c) && g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const subsPendientes = (c = 'todo') => [...cobrosSubs(HOY), ...(c === 'personal' ? aportacionesMes(HOY) : [])].filter((g) => (c === 'todo' || g.cuenta === c) && g.fecha > iso(HOY)).reduce((s, g) => s + g.importe, 0);
+  const todosGastos = (c = 'todo') => [...gastosGuardados(), ...cobrosSubs(HOY).filter((g) => g.fecha <= iso(HOY)), ...(c === 'personal' ? aportacionesMes(HOY).filter((g) => g.fecha <= iso(HOY)) : [])].filter((g) => (c === 'todo' || cuentaDe(g) === c) && g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
   function pintarDinero() {
     const el = $('#dinero');
     const vista = vistaCuenta();
@@ -428,7 +439,7 @@
     const diasQuedan = diasMes - d + 1;
     const prevision = total + (total - gastos.filter((g) => g.auto || g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / d * (diasMes - d) + subsPendientes(vista);
     const antes = new Date(HOY.getFullYear(), HOY.getMonth() - 1, 1);
-    const pasado = [...gastosGuardados(), ...cobrosSubs(antes)].filter((g) => (vista === 'todo' || cuentaDe(g) === vista) && g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
+    const pasado = [...gastosGuardados(), ...cobrosSubs(antes), ...(vista === 'personal' ? aportacionesMes(antes) : [])].filter((g) => (vista === 'todo' || cuentaDe(g) === vista) && g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
     const dif = total - pasado;
 
     // Gasto acumulado por día
@@ -469,14 +480,19 @@
     prepararBorrar(el, () => { pintarDinero(); pintarDatos(); });
     $$('[data-cuenta-vista]', el).forEach((b) => b.addEventListener('click', () => { almacen.guardar('vistaCuenta', b.dataset.cuentaVista); pintarDinero(); }));
     $('#boton-presupuesto').addEventListener('click', () => {
-      const p = presupuestos(), val = (n) => (n ? String(n).replace('.', ',') : '');
-      formulario('Presupuesto del mes', [
-        { n: 'comun', l: 'Cuenta común (€)', decimal: true, valor: val(p.comun) },
-        { n: 'personal', l: 'Cuenta personal (€)', decimal: true, valor: val(p.personal) },
+      const p = presupuestos(), a = aport(), val = (n) => (n ? String(n).replace('.', ',') : '');
+      formulario('Presupuesto y aportación', [
+        { n: 'personal', l: 'Presupuesto cuenta personal (€), incluida tu aportación', decimal: true, valor: val(p.personal) },
+        { n: 'mio', l: 'Tu aportación mensual a la común (€)', decimal: true, valor: val(a.mio) },
+        { n: 'pareja', l: 'Aportación de tu mujer (€)', decimal: true, valor: val(a.pareja) },
+        { n: 'dia', l: 'Día del mes en que se aporta', decimal: true, valor: String(a.dia || 1) },
+        { n: 'comun', l: 'Presupuesto común (€), solo si no hay aportaciones', decimal: true, valor: val(p.comun) },
       ], (v) => {
-        const c = v.comun ? aNumero(v.comun) : 0, pe = v.personal ? aNumero(v.personal) : 0;
-        if (!(c >= 0) || !(pe >= 0)) return 'Pon un importe';
-        almacen.guardar('presupuestos', { comun: c, personal: pe }); pintarDinero(); pintarDatos();
+        const n = (x) => (x ? aNumero(x) : 0);
+        const pe = n(v.personal), mio = n(v.mio), pareja = n(v.pareja), c = n(v.comun), dia = n(v.dia || '1');
+        if (![pe, mio, pareja, c].every((x) => x >= 0) || !(dia >= 1 && dia <= 31)) return 'Revisa los números (el día va de 1 a 31)';
+        almacen.guardar('presupuestos', { comun: c, personal: pe }); almacen.guardar('aportacion', { mio, pareja, dia: Math.round(dia) });
+        pintarDinero(); pintarDatos();
       });
     });
   }
