@@ -368,7 +368,7 @@
         const nivel = hecho ? 'hecho' : n <= 7 ? 'urgente' : n <= 31 ? 'pronto' : 'tranquilo';
         return `<li class="vence ${nivel}" style="--i:${i}">
           <div class="vence-dias"><strong>${hecho ? ico('check') : n}</strong><small>${hecho ? 'hecho' : Math.abs(n) === 1 ? 'día' : 'días'}</small></div>
-          <div class="vence-texto"><b>${ico(v.tipo)}${esc(v.que)}</b><span>${esc(v.detalle)}</span><small>${cap(DIAS[desdeIso(v.fecha).getDay()])}, ${fechaCorta(desdeIso(v.fecha))} ${desdeIso(v.fecha).getFullYear()}</small></div>
+          <div class="vence-texto"><b>${ico(v.tipo)}${esc(v.que)}</b><span>${esc(v.detalle)}</span><small>${cap(DIAS[desdeIso(v.fecha).getDay()])}, ${fechaCorta(desdeIso(v.fecha))} ${desdeIso(v.fecha).getFullYear()}</small> ${etiqueta(v.id, v.cuenta, 'lista')}</div>
           <button class="boton-check ${hecho ? 'si' : ''}" data-id="${v.id}" aria-label="${hecho ? 'Marcar como pendiente' : 'Marcar como hecho'}">${ico('check')}</button>${botonBorrar(v.id, v.que)}
         </li>`;
       }).join('')}</ul>`;
@@ -384,18 +384,27 @@
       { n: 'importe', l: 'Importe (€), si lo hay', decimal: true, ej: '120,00' },
       { n: 'nota', l: 'Nota', ej: 'Pedir cita' },
       { n: 'tipo', l: 'Tipo', opciones: [['casa', 'Casa'], ['coche', 'Coche'], ['papeles', 'Papeles']] },
+      { n: 'cuenta', l: 'Cuenta', opciones: OPC_CUENTA, valor: cuentaPorDefecto() },
     ], (v) => {
       const imp = aNumero(v.importe);
       if (v.importe && !(imp > 0)) return 'Revisa el importe, por ejemplo 120,00';
-      anadir('vence', { que: v.que, fecha: v.fecha, tipo: v.tipo, detalle: [v.importe ? eur(imp, true) : '', v.nota].filter(Boolean).join(' · ') });
+      almacen.guardar('ultimaCuenta', v.cuenta);
+      anadir('vence', { que: v.que, fecha: v.fecha, tipo: v.tipo, cuenta: v.cuenta, detalle: [v.importe ? eur(imp, true) : '', v.nota].filter(Boolean).join(' · ') });
       pintarVence(); pintarHoy(TIEMPO);
     }));
   }
 
   // ── Dinero ───────────────────────────────────────────────────────────
   // Solo cuentan los gastos del mes en curso; los de otros meses siguen guardados
+  const CUENTAS = { personal: 'Personal', comun: 'Común' };
+  const cuentaDe = (x) => (x.cuenta === 'comun' ? 'comun' : 'personal');
+  const vistaCuenta = () => almacen.leer('vistaCuenta', 'todo');
+  const cuentaPorDefecto = () => (vistaCuenta() !== 'todo' ? vistaCuenta() : almacen.leer('ultimaCuenta', 'personal'));
+  const OPC_CUENTA = [['personal', 'Personal'], ['comun', 'Común']];
+  const etiqueta = (id, cuenta, tipo) => `<button class="etq ${cuentaDe({ cuenta })}" data-cuenta="${esc(id)}" data-tipo="${tipo}" title="Cambiar de cuenta">${CUENTAS[cuentaDe({ cuenta })]}</button>`;
   const gastosGuardados = () => [...P.dinero.gastos, ...estado.gastos].filter((g) => !estado.borrados[g.id]);
-  const presupuesto = () => almacen.leer('presupuesto', P.dinero.presupuesto);
+  const presupuestos = () => almacen.leer('presupuestos', null) || { personal: almacen.leer('presupuesto', P.dinero.presupuesto) || 0, comun: 0 };
+  const presupuesto = (c = 'todo') => { const p = presupuestos(); return c === 'todo' ? (p.personal || 0) + (p.comun || 0) : p[c] || 0; };
   // Cobros de tus suscripciones en un mes (se calculan solos, no se guardan como gastos).
   // Cuenta también el cobro anterior al «próximo cobro» que pusiste, pero no más atrás.
   const cobrosSubs = (mes) => lista('suscripciones').flatMap((x) => {
@@ -403,22 +412,23 @@
     const k = (mes.getFullYear() - o.getFullYear()) * 12 + mes.getMonth() - o.getMonth();
     if (k % paso !== 0 || k < -paso) return [];
     const dia = Math.min(o.getDate(), new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate());
-    return [{ id: `${x.id}-${iso(mes).slice(0, 7)}`, fecha: iso(new Date(mes.getFullYear(), mes.getMonth(), dia)), concepto: x.nombre, importe: x.precio, categoria: 'suscripciones', auto: true }];
+    return [{ id: `${x.id}-${iso(mes).slice(0, 7)}`, fecha: iso(new Date(mes.getFullYear(), mes.getMonth(), dia)), concepto: x.nombre, importe: x.precio, categoria: 'suscripciones', auto: true, subId: x.id, cuenta: cuentaDe(x) }];
   });
-  const subsPendientes = () => cobrosSubs(HOY).filter((g) => g.fecha > iso(HOY)).reduce((s, g) => s + g.importe, 0);
-  const todosGastos = () => [...gastosGuardados(), ...cobrosSubs(HOY).filter((g) => g.fecha <= iso(HOY))].filter((g) => g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const subsPendientes = (c = 'todo') => cobrosSubs(HOY).filter((g) => (c === 'todo' || g.cuenta === c) && g.fecha > iso(HOY)).reduce((s, g) => s + g.importe, 0);
+  const todosGastos = (c = 'todo') => [...gastosGuardados(), ...cobrosSubs(HOY).filter((g) => g.fecha <= iso(HOY))].filter((g) => (c === 'todo' || cuentaDe(g) === c) && g.fecha.startsWith(iso(HOY).slice(0, 7))).sort((a, b) => a.fecha.localeCompare(b.fecha));
   function pintarDinero() {
     const el = $('#dinero');
-    const D = { ...P.dinero, presupuesto: presupuesto() };
-    const gastos = todosGastos();
+    const vista = vistaCuenta();
+    const D = { ...P.dinero, presupuesto: presupuesto(vista) };
+    const gastos = todosGastos(vista);
     const total = gastos.reduce((s, g) => s + g.importe, 0);
     const diasMes = new Date(HOY.getFullYear(), HOY.getMonth() + 1, 0).getDate();
     const d = HOY.getDate();
     const quedan = D.presupuesto - total;
     const diasQuedan = diasMes - d + 1;
-    const prevision = total + (total - gastos.filter((g) => g.auto || g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / d * (diasMes - d) + subsPendientes();
+    const prevision = total + (total - gastos.filter((g) => g.auto || g.importe >= 300).reduce((s, g) => s + g.importe, 0)) / d * (diasMes - d) + subsPendientes(vista);
     const antes = new Date(HOY.getFullYear(), HOY.getMonth() - 1, 1);
-    const pasado = [...gastosGuardados(), ...cobrosSubs(antes)].filter((g) => g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
+    const pasado = [...gastosGuardados(), ...cobrosSubs(antes)].filter((g) => (vista === 'todo' || cuentaDe(g) === vista) && g.fecha.startsWith(iso(antes).slice(0, 7)) && desdeIso(g.fecha).getDate() <= d).reduce((s2, g) => s2 + g.importe, 0);
     const dif = total - pasado;
 
     // Gasto acumulado por día
@@ -435,11 +445,11 @@
     const cats = D.categorias.map((c) => ({ ...c, gastado: gastos.filter((g) => g.categoria === c.id).reduce((s2, g) => s2 + g.importe, 0) }));
     const ultimos = gastos.slice(-4).reverse();
 
-    el.innerHTML = cabecera('dinero', `Dinero · ${MESES[HOY.getMonth()]}`, `<div class="t-acciones"><button class="boton boton-suave" id="boton-presupuesto">Presupuesto</button><button class="boton boton-fuerte" id="boton-gasto">${ico('mas')}Gasto</button></div>`) + `
+    el.innerHTML = cabecera('dinero', `Dinero · ${MESES[HOY.getMonth()]}`, `<div class="t-acciones"><div class="segmento" role="tablist">${[['todo', 'Todo'], ['comun', 'Común'], ['personal', 'Personal']].map(([v, t]) => `<button role="tab" data-cuenta-vista="${v}" aria-selected="${vista === v}">${t}</button>`).join('')}</div><button class="boton boton-suave" id="boton-presupuesto">Presupuesto</button><button class="boton boton-fuerte" id="boton-gasto">${ico('mas')}Gasto</button></div>`) + `
       <div class="dinero-cima">
         <div class="dinero-grande">
           <p><strong data-contar="${total}" data-formato="eur">${eur(total)}</strong><span>${D.presupuesto ? 'de ' + eur(D.presupuesto) : 'gastados'}</span></p>
-          <p class="dinero-sub">${!D.presupuesto ? 'Pon tu presupuesto del mes para ver cuánto te queda.' : quedan >= 0 ? `Te quedan <b>${eur(quedan)}</b> para ${diasQuedan} días: <b>${eur(quedan / diasQuedan)} al día</b>.` : `Te has pasado <b>${eur(-quedan)}</b> del presupuesto.`}</p>
+          <p class="dinero-sub">${!D.presupuesto ? 'Pon el presupuesto del mes para ver cuánto te queda.' : quedan >= 0 ? `Te quedan <b>${eur(quedan)}</b> para ${diasQuedan} días: <b>${eur(quedan / diasQuedan)} al día</b>.` : `Te has pasado <b>${eur(-quedan)}</b> del presupuesto.`}</p>
           <div class="dinero-chips">
             ${!pasado ? '' : chip(`${ico(dif <= 0 ? 'bajada' : 'subida')}${eur(Math.abs(dif))} ${dif <= 0 ? 'menos' : 'más'} que el mes pasado a estas alturas`, dif <= 0 ? 'chip-bien' : 'chip-mal')}
             ${!total ? '' : chip(`Previsión: ${eur(prevision)}`, !D.presupuesto || prevision <= D.presupuesto ? '' : 'chip-mal')}
@@ -453,23 +463,40 @@
           return `<li style="--i:${i}"><div><span><i style="background:${colorVar(c.color)}"></i>${esc(c.nombre)}</span><b class="${p > 1 ? 'mal' : ''}">${eur(c.gastado)} <small>${c.presupuesto ? '/ ' + eur(c.presupuesto) : ''}</small></b></div>
             <div class="barra fina"><span style="--p:${Math.min(1, p)};background:${p > 1 ? 'var(--rojo)' : colorVar(c.color)}"></span></div></li>`;
         }).join('')}</ul>
-        <div class="movimientos"><h3>Últimos movimientos</h3><ul>${ultimos.map((g) => `<li><span><i style="background:${colorVar((D.categorias.find((c) => c.id === g.categoria) || {}).color)}"></i>${esc(g.concepto)}<small>${cuando(diasEntre(HOY, desdeIso(g.fecha)))}</small></span><b>−${eur(g.importe, true)} ${g.auto ? '' : botonBorrar(g.id, g.concepto)}</b></li>`).join('')}</ul>${ultimos.length ? '' : vacio('Aún no hay gastos este mes.')}</div>
+        <div class="movimientos"><h3>Últimos movimientos</h3><ul>${ultimos.map((g) => `<li><span><i style="background:${colorVar((D.categorias.find((c) => c.id === g.categoria) || {}).color)}"></i>${esc(g.concepto)}<small>${cuando(diasEntre(HOY, desdeIso(g.fecha)))}</small>${vista === 'todo' ? etiqueta(g.auto ? g.subId : g.id, g.cuenta, g.auto ? 'lista' : 'gasto') : ''}</span><b>−${eur(g.importe, true)} ${g.auto ? '' : botonBorrar(g.id, g.concepto)}</b></li>`).join('')}</ul>${ultimos.length ? '' : vacio('Aún no hay gastos este mes.')}</div>
       </div>`;
     $('#boton-gasto').addEventListener('click', abrirGasto);
     prepararBorrar(el, () => { pintarDinero(); pintarDatos(); });
-    $('#boton-presupuesto').addEventListener('click', () => formulario('Presupuesto del mes', [
-      { n: 'total', l: 'Cuánto quieres gastar al mes (€)', req: true, decimal: true, valor: D.presupuesto || '' },
-    ], (v) => {
-      const t = aNumero(v.total);
-      if (!(t >= 0)) return 'Pon un importe';
-      almacen.guardar('presupuesto', t); pintarDinero(); pintarDatos();
-    }));
+    $$('[data-cuenta-vista]', el).forEach((b) => b.addEventListener('click', () => { almacen.guardar('vistaCuenta', b.dataset.cuentaVista); pintarDinero(); }));
+    $('#boton-presupuesto').addEventListener('click', () => {
+      const p = presupuestos(), val = (n) => (n ? String(n).replace('.', ',') : '');
+      formulario('Presupuesto del mes', [
+        { n: 'comun', l: 'Cuenta común (€)', decimal: true, valor: val(p.comun) },
+        { n: 'personal', l: 'Cuenta personal (€)', decimal: true, valor: val(p.personal) },
+      ], (v) => {
+        const c = v.comun ? aNumero(v.comun) : 0, pe = v.personal ? aNumero(v.personal) : 0;
+        if (!(c >= 0) || !(pe >= 0)) return 'Pon un importe';
+        almacen.guardar('presupuestos', { comun: c, personal: pe }); pintarDinero(); pintarDatos();
+      });
+    });
   }
 
+  function prepararCuentas() {
+    document.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-cuenta]');
+      if (!b) return;
+      const nueva = b.classList.contains('comun') ? 'personal' : 'comun';
+      if (b.dataset.tipo === 'gasto') { const g = estado.gastos.find((x) => x.id === b.dataset.cuenta); if (g) { g.cuenta = nueva; almacen.guardar('gastos', estado.gastos); } }
+      else cambiar(b.dataset.cuenta, { cuenta: nueva });
+      pintarVence(); pintarSuscripciones(); pintarDinero(); pintarDatos();
+      avisar('Cambiado a cuenta ' + CUENTAS[nueva].toLowerCase());
+    });
+  }
   function abrirGasto() {
     const m = $('#modal-gasto');
     $('#gasto-categoria').innerHTML = P.dinero.categorias.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('');
     $('#form-gasto').reset();
+    $('#gasto-cuenta').value = cuentaPorDefecto();
     m.showModal();
     setTimeout(() => m.querySelector('input').focus(), 30);
   }
@@ -481,7 +508,8 @@
       const f = new FormData(ev.target);
       const importe = aNumero(f.get('importe'));
       if (!(importe > 0)) { avisar('Pon un importe, por ejemplo 24,90'); return; }
-      estado.gastos.push({ id: 'n' + Date.now(), fecha: iso(HOY), concepto: String(f.get('concepto')).trim() || 'Gasto', importe, categoria: f.get('categoria') });
+      estado.gastos.push({ id: 'n' + Date.now(), fecha: iso(HOY), concepto: String(f.get('concepto')).trim() || 'Gasto', importe, categoria: f.get('categoria'), cuenta: f.get('cuenta') });
+      almacen.guardar('ultimaCuenta', f.get('cuenta'));
       almacen.guardar('gastos', estado.gastos);
       m.close();
       pintarDinero(); pintarDatos();
@@ -502,7 +530,7 @@
       <ul class="sus-lista">${S.map((x, i) => {
         const n = diasEntre(HOY, desdeIso(x.cobro));
         return `<li style="--i:${i}"><span class="sus-logo" style="--c:${x.color}">${esc(x.letra)}</span>
-          <div><b>${esc(x.nombre)}</b><small>Cobra ${n <= 1 ? `<em>${cuando(n)}</em>` : cuando(n)} · ${fechaCorta(desdeIso(x.cobro))}</small></div>
+          <div><b>${esc(x.nombre)}</b><small>Cobra ${n <= 1 ? `<em>${cuando(n)}</em>` : cuando(n)} · ${fechaCorta(desdeIso(x.cobro))}</small> ${etiqueta(x.id, x.cuenta, 'lista')}</div>
           <strong>${eur(x.precio, true)}<small>/${x.cada}</small></strong>${botonBorrar(x.id, x.nombre)}</li>`;
       }).join('')}</ul>
       ${mayor ? `<p class="nota-pie">Lo que más pesa: <b>${esc(mayor.nombre)}</b>, el ${Math.round(((mayor.cada === 'año' ? mayor.precio / 12 : mayor.precio) / alMes) * 100)} % del total.</p>` : vacio('Aún no hay ninguna. Pulsa «Añadir».')}`;
@@ -513,10 +541,12 @@
       { n: 'precio', l: 'Precio (€)', req: true, decimal: true, ej: '12,99' },
       { n: 'cada', l: 'Se cobra cada', opciones: [['mes', 'Mes'], ['año', 'Año']] },
       { n: 'cobro', l: 'Próximo cobro', tipo: 'date', req: true },
+      { n: 'cuenta', l: 'Cuenta', opciones: OPC_CUENTA, valor: cuentaPorDefecto() },
     ], (v) => {
       const precio = aNumero(v.precio);
       if (!(precio > 0)) return 'Pon un precio, por ejemplo 12,99';
-      anadir('suscripciones', { nombre: v.nombre, precio, cada: v.cada, cobro: v.cobro, color: `var(--${colorNuevo('suscripciones')})`, letra: v.nombre[0].toUpperCase() });
+      almacen.guardar('ultimaCuenta', v.cuenta);
+      anadir('suscripciones', { cuenta: v.cuenta, nombre: v.nombre, precio, cada: v.cada, cobro: v.cobro, color: `var(--${colorNuevo('suscripciones')})`, letra: v.nombre[0].toUpperCase() });
       repintar();
     }));
   }
@@ -813,6 +843,7 @@
   pintarTodo();
   prepararTema();
   prepararModal();
+  prepararCuentas();
   requestAnimationFrame(() => { document.body.classList.add('listo'); animarEntrada(); });
   $('#hoy').dataset.listo = '1';
   if (!TIEMPO) cargarTiempo().then((t) => { TIEMPO = t; pintarHoy(t); $('#hoy').classList.add('visto'); });

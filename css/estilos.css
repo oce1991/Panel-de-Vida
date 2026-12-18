@@ -536,3 +536,8 @@ body.bloqueado > .lateral, body.bloqueado > .principal { display: none; }
 .acceso p { color: var(--coral); font-size: 13px; }
 button.hero-foco { border: 0; color: inherit; text-align: left; }
 .modal input { font-size: 16px; }
+
+/* ── Etiqueta de cuenta ──────────────────────────────────── */
+.etq { border: 0; border-radius: 99px; padding: 2px 9px; margin-left: 6px; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--azul) 16%, transparent); color: var(--azul); }
+.etq.comun { background: color-mix(in srgb, var(--violeta) 18%, transparent); color: var(--violeta); }
+.t-dinero .t-cabeza .segmento button { padding: 6px 10px; }
